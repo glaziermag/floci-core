@@ -34,6 +34,7 @@ jobs:
         with:
           ref: native-mixed-wal-batch
           fetch-depth: 2
+      - run: git rev-parse HEAD 'HEAD^{tree}'
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
@@ -62,6 +63,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: native-mixed-wal-batch
+      - run: git rev-parse HEAD 'HEAD^{tree}'
       - uses: actions/setup-java@v6
         with:
           java-version: '25'
@@ -98,7 +100,7 @@ jobs:
           distribution: mandrel
       - name: Install the changed core as 0.6.0
         working-directory: core
-        run: ./mvnw -B -q install -DskipTests && ls ~/.m2/repository/io/floci/floci-core-deployment/0.6.0
+        run: git rev-parse HEAD 'HEAD^{tree}' && ./mvnw -B -q install -DskipTests && ls ~/.m2/repository/io/floci/floci-core-deployment/0.6.0
       - name: Build the emulator's native binary
         working-directory: emulator
         run: |
