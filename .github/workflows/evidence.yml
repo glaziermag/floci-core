@@ -1,0 +1,110 @@
+name: evidence
+on:
+  push:
+    branches: [probe-evidence]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  published-images:
+    name: published images, reported steps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: floci-az
+        run: |
+          for t in "0.18.0 wal" "0.19.0 wal" "0.20.0 wal" "nightly-12282026 wal" "0.20.0 hybrid"; do set -- $t
+            bash .github/probe/az_probe.sh "floci/floci-az:$1" "$2"; done
+      - name: floci-gcp
+        run: |
+          for t in "0.16.0 wal" "nightly-12282026 wal" "nightly-12282026 hybrid"; do set -- $t
+            bash .github/probe/gcp_probe.sh "floci/floci-gcp:$1" "$2"; done
+
+  core-native-test:
+    name: floci-core native test, record ${{ matrix.core }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        core: [registered, not registered]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: native-mixed-wal-batch
+          fetch-depth: 2
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: mandrel
+      - name: Put the old build step back, keep the new tests
+        if: matrix.core == 'not registered'
+        run: git checkout HEAD^ -- deployment/src/main && git status --short
+      - name: Native test, expected to pass
+        if: matrix.core == 'registered'
+        run: ./mvnw -B verify -Pnative -pl integration-tests -am -Dtest=CoreCheckTest -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Same tests on the old build step, expected to fail
+        if: matrix.core == 'not registered'
+        run: |
+          set +e
+          ./mvnw -B test -pl deployment -am -Dtest=JsonModelsTest -Dsurefire.failIfNoSpecifiedTests=false > unit.log 2>&1; unit=$?
+          ./mvnw -B verify -Pnative -pl integration-tests -am -Dtest=CoreCheckTest -Dsurefire.failIfNoSpecifiedTests=false > native.log 2>&1; native=$?
+          grep -hE "Tests run:.*Fail|expected: <|UnsupportedFeatureError|BUILD" unit.log native.log | cut -c1-330
+          echo "exit codes: JsonModelsTest $unit, native test $native"
+          [ "$unit" -ne 0 ] && [ "$native" -ne 0 ] && grep -q 'UnsupportedFeatureError: Record components not available for record class io.floci.core.storage.WalStorage$MixedBatch' native.log
+
+  core-ci:
+    name: floci-core CI commands on the change
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: native-mixed-wal-batch
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '25'
+          distribution: temurin
+      - run: ./mvnw -B -N checkstyle:check
+      - run: ./mvnw -B verify
+
+  emulator:
+    name: ${{ matrix.repo }} main built on the change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { repo: floci-az, sha: c8aa5ab305dac37c8220046e16f43dd0501e301e }
+          - { repo: floci-gcp, sha: 8e69865b42b8365f69b1cbd7a64983279ed45e6c }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: probe
+      - uses: actions/checkout@v7
+        with:
+          ref: native-mixed-wal-batch
+          path: core
+      - uses: actions/checkout@v7
+        with:
+          repository: floci-io/${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
+          path: emulator
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: mandrel
+      - name: Install the changed core as 0.6.0
+        working-directory: core
+        run: ./mvnw -B -q install -DskipTests && ls ~/.m2/repository/io/floci/floci-core-deployment/0.6.0
+      - name: Build the emulator's native binary
+        working-directory: emulator
+        run: |
+          M=./mvnw; [ -x "$M" ] || M=mvn
+          $M clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=x86-64-v2" | tee ../build.log | grep -E "BUILD|Finished generating|floci-core|ERROR" | head -40
+          if grep -E "Download.*io/floci/floci-core(-deployment)?/" ../build.log; then echo "core came from Central"; exit 1; fi
+          ls -la target/*-runner
+      - name: Reported steps, then kill -9 and restart
+        run: bash probe/.github/probe/native_probe.sh ${{ matrix.repo }} "$(ls emulator/target/*-runner)"
