@@ -20,6 +20,7 @@ import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.InitializationHooksRunner;
 import io.floci.core.storage.DefaultStoredServices;
 import io.floci.core.storage.PersistentPathValidator;
+import io.floci.core.storage.WalStorage;
 import io.floci.core.tls.CertificateMetadata;
 import io.floci.core.tls.UnknownServedCertificate;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
@@ -48,6 +49,9 @@ class FlociCoreProcessor {
 
     /** The name Quarkus lists among the installed features at startup. */
     static final String FEATURE = "floci-core";
+
+    /** The record {@link WalStorage} logs a batch of puts and deletes as; package-private, so registered by name. */
+    static final String WAL_MIXED_BATCH = WalStorage.class.getName() + "$MixedBatch";
 
     @BuildStep
     FeatureBuildItem feature() {
@@ -161,10 +165,10 @@ class FlociCoreProcessor {
                 .done();
     }
 
-    /** Classes core reads and writes as JSON through Jackson's reflection, kept in native images. */
+    /** Classes core reads and writes as JSON or CBOR through Jackson's reflection, kept in native images. */
     @BuildStep
     ReflectiveClassBuildItem jsonModels() {
-        return ReflectiveClassBuildItem.builder(CertificateMetadata.class).constructors().methods().fields()
-                .reason(FEATURE).build();
+        return ReflectiveClassBuildItem.builder(CertificateMetadata.class.getName(), WAL_MIXED_BATCH)
+                .constructors().methods().fields().reason(FEATURE).build();
     }
 }
